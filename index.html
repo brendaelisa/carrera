@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<title>Mini Carrera</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body {
+    margin: 0; background: #222; color: white; font-family: 'Press Start 2P', cursive, Arial; text-align: center;
+    overflow: hidden;
+  }
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+  canvas {
+    background: #444; display: block; margin: 20px auto; border: 4px solid white;
+    touch-action: none;
+  }
+  #info {
+    font-size: 18px; margin: 0 auto; width: 600px; display: flex; justify-content: space-between;
+    font-family: 'Press Start 2P', cursive, Arial;
+  }
+  #info div {
+    margin: 5px;
+  }
+  #btnRestart {
+    font-family: 'Press Start 2P', cursive, Arial;
+    font-size: 20px;
+    padding: 10px 20px;
+    margin-top: 10px;
+    background: #4CAF50;
+    color: white;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    display: none;
+  }
+  #btnRestart:hover {
+    background: #45a049;
+  }
+  .mobile-controls {
+    display: none; margin-top: 10px; justify-content: center; gap: 20px;
+  }
+  .mobile-controls button {
+    font-family: 'Press Start 2P', cursive, Arial;
+    font-size: 24px; padding: 10px 20px; background: #555; color: white; border: none; border-radius: 10px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (max-width: 620px) {
+    canvas {
+      width: 95%; height: auto;
+    }
+    #info {
+      width: 95%;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .mobile-controls {
+      display: flex;
+    }
+    #btnRestart {
+      font-size: 16px;
+    }
+  }
+</style>
+</head>
+<body>
+<h1>Mini Carrera 🏁</h1>
+<div id="info">
+  <div>Vueltas: <span id="laps">0</span> / 3</div>
+  <div>Cronómetro: <span id="timer">00:00.00</span></div>
+  <div>Récord: <span id="record">--:--.--</span></div>
+</div>
+<canvas id="gameCanvas" width="600" height="400"></canvas>
+
+<button id="btnRestart">Comenzar de Nuevo</button>
+
+<div class="mobile-controls">
+  <button id="btnLeft">⬅️</button>
+  <button id="btnUp">⬆️</button>
+  <button id="btnRight">➡️</button>
+</div>
+
+<audio id="soundEngine" src="https://www.soundjay.com/transport/car-engine-01.mp3" loop></audio>
+<audio id="soundLap" src="https://www.soundjay.com/button/beep-07.mp3"></audio>
+<audio id="soundCollision" src="https://www.soundjay.com/mechanical/clank-2.mp3"></audio>
+
+<script>
+(() => {
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const lapsSpan = document.getElementById('laps');
+  const timerSpan = document.getElementById('timer');
+  const recordSpan = document.getElementById('record');
+  const btnRestart = document.getElementById('btnRestart');
+  const soundEngine = document.getElementById('soundEngine');
+  const soundLap = document.getElementById('soundLap');
+  const soundCollision = document.getElementById('soundCollision');
+
+  const LAPS_TO_WIN = 3;
+  const CAR_WIDTH = 15;
+  const CAR_HEIGHT = 25;
+  const TRACK_WIDTH = 80;
+
+  const trackPoints = [
+    {x: 100, y: 350}, {x: 100, y: 300}, {x: 80, y: 250}, {x: 80, y: 200}, {x: 100, y: 150},
+    {x: 150, y: 100}, {x: 220, y: 80}, {x: 300, y: 80}, {x: 380, y: 100}, {x: 420, y: 150},
+    {x: 420, y: 200}, {x: 400, y: 250}, {x: 380, y: 300}, {x: 300, y: 350}, {x: 250, y: 360},
+    {x: 200, y: 370}
+  ];
+
+  function offsetPoint(p1, p2, distance) {
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const length = Math.hypot(dx, dy);
+    return {
+      x: p1.x - (dy / length) * distance,
+      y: p1.y + (dx / length) * distance
+    };
+  }
+  let innerBorder = [];
+  let outerBorder = [];
+  for (let i = 0; i < trackPoints.length; i++) {
+    const p1 = trackPoints[i];
+    const p2 = trackPoints[(i + 1) % trackPoints.length];
+    innerBorder.push(offsetPoint(p1, p2, TRACK_WIDTH / 2));
+    outerBorder.push(offsetPoint(p1, p2, -TRACK_WIDTH / 2));
+  }
+  function createPath(points) {
+    const path = new Path2D();
+    path.moveTo(points[0].x, points[0].y);
+    points.forEach(p => path.lineTo(p.x, p.y));
+    path.closePath();
+    return path;
+  }
+  const innerPath = createPath(innerBorder);
+  const outerPath = createPath(outerBorder);
+
+  class Car {
+    constructor(x, y, angle, color) {
+      this.x = x;
+      this.y = y;
+      this.width = CAR_WIDTH;
+      this.height = CAR_HEIGHT;
+      this.angle = angle;
+      this.speed = 0;
+      this.maxSpeed = 3.5;
+      this.acceleration = 0.1;
+      this.friction = 0.04;
+      this.rotationSpeed = 0.05;
+      this.color = color;
+      this.laps = 0;
+      this.isCurrentlyInFinishZone = false;
+      this.ai = false;
+    }
+
+    update(keys) {
+      if (this.ai) return this.updateAI();
+
+      if (keys.up) this.speed += this.acceleration;
+      if (keys.down) this.speed -= this.acceleration;
+      
+      if (!keys.up && !keys.down) {
+        if (this.speed > 0) this.speed -= this.friction;
+        if (this.speed < 0) this.speed += this.friction;
+        if (Math.abs(this.speed) < this.friction) this.speed = 0;
+      }
+
+      if (this.speed > this.maxSpeed) this.speed = this.maxSpeed;
+      if (this.speed < -this.maxSpeed / 2) this.speed = -this.maxSpeed / 2;
+
+      if (keys.left) this.angle -= this.rotationSpeed;
+      if (keys.right) this.angle += this.rotationSpeed;
+
+      this.x += Math.cos(this.angle) * this.speed;
+      this.y += Math.sin(this.angle) * this.speed;
+
+      if (!ctx.isPointInPath(innerPath, this.x, this.y) || ctx.isPointInPath(outerPath, this.x, this.y)) {
+        this.speed *= 0.85;
+      }
+    }
+
+    updateAI() {
+      let target = trackPoints[this.targetIndex];
+      const dx = target.x - this.x;
+      const dy = target.y - this.y;
+      const dist = Math.hypot(dx, dy);
+      const angleToTarget = Math.atan2(dy, dx);
+      
+      let diff = angleToTarget - this.angle;
+      if (diff > Math.PI) diff -= 2 * Math.PI;
+      if (diff < -Math.PI) diff += 2 * Math.PI;
+
+      if (diff > 0.1) this.angle += this.rotationSpeed;
+      else if (diff < -0.1) this.angle -= this.rotationSpeed;
+      
+      this.speed += this.acceleration;
+      this.speed = Math.min(this.speed, this.maxSpeed);
+      if (dist < 80) this.speed *= 0.9;
+
+      this.x += Math.cos(this.angle) * this.speed;
+      this.y += Math.sin(this.angle) * this.speed;
+      
+      if (!ctx.isPointInPath(innerPath, this.x, this.y) || ctx.isPointInPath(outerPath, this.x, this.y)) {
+        this.speed *= 0.85;
+      }
+      
+      if (dist < 20) {
+        this.targetIndex = (this.targetIndex + 1) % trackPoints.length;
+      }
+    }
+
+    draw() {
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.angle + Math.PI / 2);
+      ctx.beginPath();
+      ctx.fillStyle = this.color;
+      ctx.roundRect(-this.width / 2, -this.height / 2, this.width, this.height, 5);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.roundRect(-this.width / 4, -this.height / 2.5, this.width / 2, this.height / 3, 3);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    getBounds() {
+      return {
+        x: this.x - this.width / 2,
+        y: this.y - this.height / 2,
+        width: this.width,
+        height: this.height
+      };
+    }
+  }
+
+  const player = new Car(300, 350, -Math.PI / 2, 'red');
+  const rival = new Car(300 + TRACK_WIDTH / 2, 350, -Math.PI / 2, 'blue');
+  rival.ai = true;
+  rival.targetIndex = 0;
+
+  const finishZone = {x: 290, y: 70, width: 20, height: 20};
+
+  let gameState = 'countdown';
+  let countdown = 3;
+  let countdownTimer = null;
+
+  let startTime = null;
+  let elapsedTime = 0;
+  let bestTime = localStorage.getItem('bestTime') || null;
+  if(bestTime) recordSpan.textContent = formatTime(bestTime);
+
+  const keys = {up: false, down: false, left: false, right: false};
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp') keys.up = true;
+    if (e.key === 'ArrowDown') keys.down = true;
+    if (e.key === 'ArrowLeft') keys.left = true;
+    if (e.key === 'ArrowRight') keys.right = true;
+  });
+  document.addEventListener('keyup', e => {
+    if (e.key === 'ArrowUp') keys.up = false;
+    if (e.key === 'ArrowDown') keys.down = false;
+    if (e.key === 'ArrowLeft') keys.left = false;
+    if (e.key === 'ArrowRight') keys.right = false;
+  });
+
+  document.getElementById('btnLeft').addEventListener('touchstart', e => { e.preventDefault(); keys.left = true; });
+  document.getElementById('btnLeft').addEventListener('touchend', () => keys.left = false);
+  document.getElementById('btnRight').addEventListener('touchstart', e => { e.preventDefault(); keys.right = true; });
+  document.getElementById('btnRight').addEventListener('touchend', () => keys.right = false);
+  document.getElementById('btnUp').addEventListener('touchstart', e => { e.preventDefault(); keys.up = true; });
+  document.getElementById('btnUp').addEventListener('touchend', () => keys.up = false);
+  document.addEventListener('contextmenu', e => e.preventDefault());
+
+  btnRestart.addEventListener('click', resetGame);
+
+  function rectIntersect(r1, r2) {
+    return !(r2.x > r1.x + r1.width || r2.x + r2.width < r1.x ||
+             r2.y > r1.y + r1.height || r2.y + r2.height < r1.y);
+  }
+
+  function checkCarCollisions(car1, car2) {
+    if (rectIntersect(car1.getBounds(), car2.getBounds())) {
+      soundCollision.play();
+      let angleBetween = Math.atan2(car2.y - car1.y, car2.x - car1.x);
+      car1.x -= Math.cos(angleBetween) * 2;
+      car1.y -= Math.sin(angleBetween) * 2;
+      car2.x += Math.cos(angleBetween) * 2;
+      car2.y += Math.sin(angleBetween) * 2;
+      car1.speed *= -0.5;
+      car2.speed *= -0.5;
+    }
+  }
+
+  function formatTime(ms) {
+    const totalSeconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    const hundredths = Math.floor((ms % 1000) / 10);
+    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}.${hundredths.toString().padStart(2, '0')}`;
+  }
+
+  function checkLap(car) {
+    const cBox = car.getBounds();
+    
+    if (rectIntersect(cBox, finishZone)) {
+      if (!car.isCurrentlyInFinishZone) {
+        car.laps++;
+        car.isCurrentlyInFinishZone = true;
+        
+        if (car === player) {
+          lapsSpan.textContent = `${player.laps} / ${LAPS_TO_WIN}`;
+          soundLap.play();
+          if (player.laps >= LAPS_TO_WIN) {
+            gameState = 'finished';
+            if (bestTime === null || elapsedTime < bestTime) {
+              bestTime = elapsedTime;
+              localStorage.setItem('bestTime', bestTime);
+              recordSpan.textContent = formatTime(bestTime);
+            }
+          }
+        }
+        if(car === rival && rival.laps >= LAPS_TO_WIN) {
+          gameState = 'finished';
+        }
+      }
+    } else {
+      car.isCurrentlyInFinishZone = false;
+    }
+  }
+
+  function resetGame() {
+    player.x = 300; player.y = 350; player.angle = -Math.PI / 2; player.speed = 0; player.laps = 0; player.isCurrentlyInFinishZone = false;
+    rival.x = 300 + TRACK_WIDTH / 2; rival.y = 350; rival.angle = -Math.PI / 2; rival.speed = 0; rival.laps = 0; rival.isCurrentlyInFinishZone = false;
+    rival.targetIndex = 0;
+    lapsSpan.textContent = `${player.laps} / ${LAPS_TO_WIN}`;
+    timerSpan.textContent = "00:00.00";
+    startTime = null;
+    elapsedTime = 0;
+    
+    btnRestart.style.display = 'none';
+    
+    gameState = 'countdown';
+    countdown = 3;
+    if (countdownTimer) clearInterval(countdownTimer);
+    countdownTimer = setInterval(() => {
+        countdown--;
+        if (countdown <= 0) {
+            clearInterval(countdownTimer);
+            gameState = 'playing';
+            soundEngine.play();
+        }
+    }, 1000);
+  }
+
+  function drawTrack() {
+    ctx.fillStyle = '#1e8334';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    
+    ctx.fillStyle = '#666';
+    const trackPath = new Path2D();
+    trackPath.moveTo(outerBorder[0].x, outerBorder[0].y);
+    outerBorder.forEach(p => trackPath.lineTo(p.x, p.y));
+    trackPath.closePath();
+    innerBorder.reverse();
+    trackPath.moveTo(innerBorder[0].x, innerBorder[0].y);
+    innerBorder.forEach(p => trackPath.lineTo(p.x, p.y));
+    trackPath.closePath();
+    ctx.fill(trackPath);
+    innerBorder.reverse();
+
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(finishZone.x, finishZone.y);
+    ctx.lineTo(finishZone.x + finishZone.width, finishZone.y);
+    ctx.stroke();
+    ctx.strokeStyle = 'black';
+    ctx.lineWidth = 5;
+    ctx.setLineDash([10, 10]);
+    ctx.beginPath();
+    ctx.moveTo(finishZone.x, finishZone.y);
+    ctx.lineTo(finishZone.x + finishZone.width, finishZone.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  
+  function drawUI() {
+    if (gameState === 'countdown') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'white';
+      ctx.font = '80px "Press Start 2P"';
+      ctx.textAlign = 'center';
+      ctx.fillText(countdown > 0 ? countdown : 'GO!', canvas.width / 2, canvas.height / 2);
+    }
+    if (gameState === 'finished') {
+      soundEngine.pause();
+      soundEngine.currentTime = 0;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'white';
+      ctx.font = '30px "Press Start 2P"';
+      ctx.textAlign = 'center';
+      const winner = player.laps >= LAPS_TO_WIN ? '¡GANASTE!' : '¡PERDISTE!';
+      ctx.fillText(winner, canvas.width / 2, canvas.height / 2 - 80);
+      ctx.font = '20px "Press Start 2P"';
+      ctx.fillText(`Tiempo: ${formatTime(elapsedTime)}`, canvas.width / 2, canvas.height / 2 - 40);
+      ctx.fillText(`Récord: ${formatTime(bestTime)}`, canvas.width / 2, canvas.height / 2 - 10);
+      
+      const bibleVerse = "He peleado la buena batalla, he acabado la carrera, he guardado la fe.";
+      const bibleReference = "2 Timoteo 4:7";
+      ctx.font = '16px "Press Start 2P"';
+      ctx.fillText(bibleVerse, canvas.width / 2, canvas.height / 2 + 30);
+      ctx.fillText(bibleReference, canvas.width / 2, canvas.height / 2 + 55);
+
+      btnRestart.style.display = 'block';
+    }
+  }
+
+  function gameLoop(timestamp) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawTrack();
+
+    if (gameState === 'playing') {
+      if (!startTime) startTime = timestamp;
+      elapsedTime = timestamp - startTime;
+      timerSpan.textContent = formatTime(elapsedTime);
+      
+      player.update(keys);
+      rival.update(keys);
+      checkCarCollisions(player, rival);
+      checkLap(player);
+      checkLap(rival);
+    }
+    
+    player.draw();
+    rival.draw();
+    drawUI();
+
+    requestAnimationFrame(gameLoop);
+  }
+  
+  resetGame();
+  gameLoop();
+})();
+</script>
+</body>
+</html>
